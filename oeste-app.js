@@ -74,9 +74,10 @@ function evoCompute(s) {
     const cnt = r.exp, exps = Array.isArray(ev.exps) ? ev.exps : ['', ''];
     const t = { pct, rank: rk, lista, cnt, ev: { picks, attrs: at, exps, qual: ev.qual || '', ling: ev.ling || '' }, ok: true, marked: [...marks], ru };
     r.hab += 1;
-    if (!picks[0] || !picks[1] || (picks[0] === picks[1] && !dup) || !lista.includes(picks[0]) || !lista.includes(picks[1])) t.ok = false;
+    if (!picks[0] || !picks[1] || !lista.includes(picks[0]) || !lista.includes(picks[1])) t.ok = false;
     t.dupla = !!dup;
-    [...new Set(picks)].forEach(p => {
+    if (picks[0] && picks[0] === picks[1] && !dup && ['atr', 'exp', 'qual'].includes(picks[0])) t.ok = false; // estas precisam de escolhas extra: não repetem no mesmo 10%
+    (dup ? [dup] : picks).forEach(p => {
       if (!lista.includes(p)) return;
       rankCnt[rk] = rankCnt[rk] || {}; rankCnt[rk][p] = (rankCnt[rk][p] || 0) + 1; if (rankCnt[rk][p] > evoCap(p)) t.ok = false; // máx. 2x cada opção por Rank (duplas: 1x)
       if (p === 'pv') r.pv++; else if (p === 'pi') r.pi++; else if (p === 'pe') r.pe++; else if (p === 'desvio') r.desvio++;
@@ -174,10 +175,13 @@ const extraFirsts = (s) => extraWeapons(s).filter(w => (s.extras[w] || []).lengt
 const habUsed = (s) => s.habs.length + extraPicks(s) + s.palavras.length + (s.habSec ? 1 : 0);
 const mestreN = (s) => evoCompute(s).mestre;
 /* Capacidade: slots normais + bónus do Mestre das Armas (só serve para a 1.ª Habilidade de uma arma que ainda não tenhas) */
+/* Velha Devotação (Lenço): +1 Habilidade Frásica por Rank (20/50/80% de ExV). Só serve para criar Palavras. */
+const temVelha = (s) => s.habs.some(id => id.endsWith('|Velha Devotação'));
+const frasicas = (s) => temVelha(s) ? Object.keys(RANKUP).filter(p => +p <= s.expv).length : 0;
 function capInfo(s) {
   const regular = 1 + evoCompute(s).hab, m = mestreN(s), used = habUsed(s);
-  const absorbed = Math.min(m, extraFirsts(s)), usedReg = used - absorbed;
-  return { regular, m, used, absorbed, usedReg, pending: m - absorbed, slots: regular + m, full: usedReg >= regular && m - absorbed <= 0 };
+  const absorbed = Math.min(m, extraFirsts(s)), fr = frasicas(s), absF = Math.min(fr, s.palavras.length), usedReg = used - absorbed - absF;
+  return { regular, m, fr, absF, pendingF: fr - absF, used, absorbed, usedReg, pending: m - absorbed, slots: regular + m + fr, full: usedReg >= regular && m - absorbed <= 0 };
 }
 const habSlots = (s) => capInfo(s).slots;
 const temMultifacetado = (s) => s.habs.includes('Espadim|Multifacetado') || Object.values(s.extras || {}).some(a => a.includes('Espadim|Multifacetado'));
@@ -195,7 +199,15 @@ function rankRuleOk(s, m) {
   for (let i = 0; i < v.length; i++) for (let j = i + 1; j < v.length; j++) { const a = Math.max(v[i], v[j]), b = Math.min(v[i], v[j]); if (!(a <= 3 || b <= 2)) return false; }
   return true;
 }
-const extraAcima = (s) => extraWeapons(s).some(w => maxRankOf(s, w, s.extras[w] || []) > rankOf(s.expv));
+const extraAcima = (s) => (s.armaP && s.habs.length && maxRankOf(s, s.armaP, s.habs) > rankOf(s.expv)) || extraWeapons(s).some(w => maxRankOf(s, w, s.extras[w] || []) > rankOf(s.expv));
+function podePegarPrincipal(s) {
+  const next = weaponSeq(s)[s.habs.length];
+  if (!next) return { ok: false, why: 'Já tens todas' };
+  if (next.rank > rankOf(s.expv)) return { ok: false, why: 'Acima do teu Rank atual' };
+  const m = rankMap(s); m[s.armaP] = Math.max(m[s.armaP] || 0, next.rank);
+  if (!rankRuleOk(s, m)) return { ok: false, why: 'Regra de Ranks com duas armas (R3+R3, ou R4+R2)' };
+  return { ok: true };
+}
 function podePegarExtra(s, w) {
   const arr = s.extras[w] || [], seq = seqOf(w), next = seq[arr.length];
   if (!next) return { ok: false, why: 'Já tens todas' };
@@ -437,13 +449,13 @@ function stepExv() {
   if (S.expv < 20) return `${head('Experiência de Vida')}<div class="card"><p>${S.expv === 10 ? 'A 10% de ExV só escolhes o <b>Estilo de Vida</b>, que já fizeste.' : 'A 0% de ExV ainda não tens escolhas.'} As escolhas de ExV começam aos <b>20%</b>. Sobe a ExV na etapa <b>Identidade</b> se o personagem começar mais adiantado.</p></div>`;
   const taken = (pct) => ev.tiers.filter(t => t.pct !== pct && t.ev.picks.includes('qual')).map(t => t.ev.qual);
   const inher = qualidadesInerentes(S);
-  return `${head('Experiência de Vida', 'Cada 10% de ExV (a partir dos 20%) dá duas opções da lista do teu Rank e +1 Habilidade. Cada opção só pode ser escolhida 2 vezes por Rank. <b>+1 PE</b> e <b>+1 Proficiência</b> são duplas: ocupam as duas escolhas desse 10% e só se podem ter 1 vez por Rank. Os extras de Rank aplicam-se automaticamente.')}
+  return `${head('Experiência de Vida', 'Cada 10% de ExV (a partir dos 20%) dá duas opções da lista do teu Rank e +1 Habilidade. Cada opção só pode ser escolhida 2 vezes por Rank (3 vezes nos Atributos), e podes repetir a mesma nos dois espaços do mesmo 10% (menos Atributos, Experiência e Qualidade). <b>+1 PE</b> e <b>+1 Proficiência</b> são duplas: ocupam as duas escolhas desse 10% e só se podem ter 1 vez por Rank. Os extras de Rank aplicam-se automaticamente.')}
   ${ev.tiers.map(t => {
     const usedIn = (x) => ev.tiers.filter(o => o.rank === t.rank && o.pct !== t.pct && o.ev.picks.includes(x)).length;
     const lbl = (x) => EVO_OPCOES[x] + (EVO_DUPLA.includes(x) ? ' · dupla (ocupa as 2 escolhas, 1x por Rank)' : '') + (usedIn(x) ? ` (${usedIn(x)}/${evoCap(x)} neste Rank)` : '');
     const sub = (i) => t.dupla && i === 1
       ? `<select disabled><option>Ocupada pela opção dupla</option></select>`
-      : sel(t.lista.filter(x => t.dupla || x !== t.ev.picks[1 - i]).map(x => ({ v: x, t: lbl(x), dis: usedIn(x) >= evoCap(x) })), t.ev.picks[i], `data-p="evo.${t.pct}.picks.${i}" data-re`);
+      : sel(t.lista.filter(x => true).map(x => ({ v: x, t: lbl(x), dis: usedIn(x) + (t.ev.picks[1 - i] === x ? 1 : 0) >= evoCap(x) || (['atr', 'exp', 'qual'].includes(x) && t.ev.picks[1 - i] === x) })), t.ev.picks[i], `data-p="evo.${t.pct}.picks.${i}" data-re`);
     const exps = t.ev.picks.includes('exp') ? `<div class="grid g2">${[0, 1].map(i => sel(Array.from({ length: t.cnt }, (_, k) => ({ v: k, t: (k + 1) + '. ' + ((S.experiencias[k] && S.experiencias[k].t.trim()) || 'Experiência ' + (k + 1)), dis: String(t.ev.exps[1 - i]) === String(k) })), t.ev.exps[i], `data-p="evo.${t.pct}.exps.${i}" data-re`, 'Experiência +1')).join('')}</div>` : '';
     const atrs = t.ev.picks.includes('atr') ? `<div class="grid g2">${[0, 1].map(i => sel(ATTRS.map(a => ({ v: a.key, t: a.name + (t.marked.includes(a.key) ? ' (marcado)' : ''), dis: t.marked.includes(a.key) || t.ev.attrs[1 - i] === a.key })), t.ev.attrs[i], `data-p="evo.${t.pct}.attrs.${i}" data-re`, 'Atributo +1')).join('')}</div>` : '';
     const ban = taken(t.pct).concat(inher);
@@ -492,7 +504,7 @@ function stepHabs() {
   const podeNormal = livreReg > 0;
   const main = seq.length ? `<div class="hablist">${seq.map((h, i) => {
     const on = S.habs.includes(h.id), next = i === S.habs.length, last = on && i === S.habs.length - 1;
-    const dis = !(next && !on && podeNormal) && !last;
+    const dis = !(next && !on && podeNormal && podePegarPrincipal(S).ok) && !last;
     return `<button class="hab pickable ${on ? 'on' : ''} ${next && !on ? 'next' : ''}" ${dis ? 'disabled' : ''} data-act="hab" data-v="${esc(h.id)}"><div class="hab-h"><b><span class="ord">${h.n}</span> ${esc(h.nome)}</b><span class="tag">${esc(h.custo)}</span></div><p>${esc(h.texto)}</p>${h.livre ? '<em class="sm">Inerente · não ocupa espaço das cartas preparadas</em>' : ''}</button>`;
   }).join('')}</div>` : '<p class="muted">Escolhe a arma principal na etapa Equipamento.</p>';
   const sec = (() => { const h2 = secHabOf(S); if (!h2) return ''; const on = S.habSec, can = on || (S.habs.length >= 1 && podeNormal); return `<h3 class="sec">Habilidade da arma secundária · ${esc(S.armaS)} <small>gasta 1 Habilidade</small></h3><div class="hablist"><button class="hab pickable ${on ? 'on' : ''}" ${can ? '' : 'disabled'} data-act="hab-sec"><div class="hab-h"><b>${esc(h2.nome)}</b><span class="tag">${esc(h2.custo)}</span></div><p>${esc(h2.texto)}</p><em class="sm">${on ? 'Escolhida · ocupa 1 Habilidade' : S.habs.length < 1 ? 'Escolhe primeiro a 1.ª Habilidade da arma principal' : 'Ocupa 1 Habilidade'}</em></button></div>`; })();
@@ -502,8 +514,9 @@ function stepHabs() {
   ${extraWeapons(S).map(w => { const arr = S.extras[w], q = seqOf(w); const pode = podePegarExtra(S, w); return `<div class="card slash-card xw"><div class="tier-h"><b class="pct" style="font-size:1.1rem">${esc(w)}</b><span class="tag">${arr.length}/${q.length}</span><span class="spacer"></span><button class="btn sm danger" data-act="extra-rm" data-v="${esc(w)}"><span>Remover arma</span></button></div>
     <div class="hablist">${q.map((h, i) => { const on = arr.includes(h.id), next = i === arr.length, last = on && i === arr.length - 1; const dis = on ? !last : !(next && pode.ok); return `<button class="hab pickable ${on ? 'on' : ''} ${next && !on ? 'next' : ''}" ${dis ? 'disabled' : ''} data-act="extra-hab" data-w="${esc(w)}" data-v="${esc(h.id)}"><div class="hab-h"><b><span class="ord">${h.n}</span> ${esc(h.nome)} <small>R${h.rank}</small></b><span class="tag">${esc(h.custo)}</span></div><p>${esc(h.texto)}</p>${h.livre ? '<em class="sm">Inerente · não ocupa espaço das cartas preparadas</em>' : ''}${next && !on && !pode.ok ? `<em class="sm">${esc(pode.why)}</em>` : ''}</button>`; }).join('')}</div></div>`; }).join('')}
   ${nomesDisp.length ? `<div class="grid g2"><label class="field"><span>Adicionar arma</span>${sel(nomesDisp.map(n => ({ v: n, t: n })), '', 'data-act-change="extra-add"', 'Escolhe uma arma')}</label></div>` : ''}`;
-  return `${head('Habilidades', 'Cada Habilidade é <b>ou de arma ou Frásica (Palavra)</b>. As de arma escolhem-se <b>por ordem</b>, sem olhar ao Rank; a 1.ª tem de ser da arma principal (obrigatória). As Palavras vêm das Habilidades que sobram, e usam-se mesmo sem teres a arma na mão.')}
+  return `${head('Habilidades', 'Cada Habilidade é <b>ou de arma ou Frásica (Palavra)</b>. As de arma escolhem-se <b>por ordem</b>, nunca acima do teu Rank; a 1.ª tem de ser da arma principal (obrigatória). As Palavras vêm das Habilidades que sobram, e usam-se mesmo sem teres a arma na mão.')}
   <div class="counters"><span class="count ${c.usedReg === c.regular && c.pending === 0 ? 'ok' : ''}">Habilidades <b>${used}/${slots}</b></span><span class="count">De arma <b>${S.habs.length + extraPicks(S) + (S.habSec ? 1 : 0)}</b></span><span class="count">Palavras <b>${S.palavras.length}</b></span><span class="count ${prep > MAX_PREP ? 'bad' : ''}">Preparadas <b>${prep}/${MAX_PREP}</b></span></div>
+  ${c.fr ? `<p class="muted sm"><b>Velha Devotação:</b> tens <b>${c.fr}</b> Habilidade${c.fr > 1 ? 's' : ''} Frásica${c.fr > 1 ? 's' : ''} extra (${c.absF}/${c.fr} usada${c.absF === 1 ? '' : 's'}). Só servem para criar <b>Palavras</b>, não para Habilidades de arma.</p>` : ''}
   ${inher.length ? `<p class="muted sm">Qualidades inerentes: ${inher.map(esc).join(' · ')}</p>` : ''}
   <h3 class="sec">Habilidades da arma principal ${S.armaP ? '· ' + esc(S.armaP) : ''}</h3>
   ${main}${sec}${outras}
@@ -546,7 +559,7 @@ function palavraCalc(p, sh) {
   return { ent, causas, pe, pi, dano: p.proj === 'sentimento' ? '' : nd + 'd' + faces, nd, base, faces, ling };
 }
 const PROJ = { dano: ['Infligir Dano', '✦'], sentimento: ['Causar Sentimento', '❂'], ambos: ['Dano + Sentimento', '✺'] };
-const podeAddPalavra = () => { const c = capInfo(S); return S.habs.length >= 1 && c.usedReg < c.regular; };
+const podeAddPalavra = () => { const c = capInfo(S); return S.habs.length >= 1 && (c.usedReg < c.regular || c.pendingF > 0); };
 /* A Palavra escreve-se letra a letra: cada letra é gravada numa laje ao ser escrita. */
 function glyphsHTML(nome, animLast) {
   const chars = [...String(nome || '')];
